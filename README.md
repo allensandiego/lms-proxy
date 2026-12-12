@@ -75,6 +75,7 @@ Whatever `model` and inference parameters your client sends are forwarded untouc
 | `--target` | `http://<lms-ip>:1234` | Upstream LM Studio or `llama-server` URL |
 | `--run` | *(auto: model name)* | Optional custom prefix for output log files |
 | `--log-dir` | `./logs` | Directory where raw `.jsonl` session logs are saved |
+| `--log-file` | *(auto)* | Optional exact log file path (overrides `--log-dir`/`--run`) |
 
 ---
 
@@ -94,13 +95,13 @@ You can mount `lms-proxy` inside any project as a git submodule so it auto-start
 git submodule add https://github.com/allensandiego/lms-proxy.git lms-proxy
 ```
 
-1. **Point your agent's OpenAI-compatible base URL** to `http://127.0.0.1:1234/v1` (or `http://127.0.0.1:1234/run/<tag>/v1` to isolate logs per repo/agent).
-2. **Launch any CLI through the generic wrapper** [bin/with-lms-proxy](bin/with-lms-proxy) (auto-creates `.venv` on first run and restarts `lms_proxy.py` on `:1234` cleanly):
+1. **Point your agent's OpenAI-compatible base URL** to the standard `http://127.0.0.1:1234/v1`.
+2. **Launch any CLI through the generic wrapper** [bin/with-lms-proxy](bin/with-lms-proxy) (auto-creates `.venv` on first run, restarts `lms_proxy.py` on `:1234` cleanly, and writes logs to `lms-proxy.log` in your parent repo):
    ```bash
    LMS_TARGET=http://<lms-ip>:1234 ./lms-proxy/bin/with-lms-proxy opencode
    LMS_TARGET=http://<lms-ip>:1234 ./lms-proxy/bin/with-lms-proxy pi
    ```
-   *(Optional)* Set `LMS_RUN=<tag>` if the agent doesn't support `/run/<tag>/v1` in its base URL.
+   *(Optional)* Set `LMS_RUN=<tag>` (e.g. in `.envrc`) to use a custom log filename prefix instead of the request's `model` name.
 
 3. **Auto-trigger on `opencode` in that repo (`direnv`):** Copy the ready-made shim [examples/bin/opencode](examples/bin/opencode) into your parent repo:
    ```bash

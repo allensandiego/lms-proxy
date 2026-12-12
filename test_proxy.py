@@ -205,11 +205,14 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
         await self.mock_upstream.stop()
         self.tmpdir.cleanup()
 
-    async def _start_proxy(self, run: str | None = None) -> str:
+    async def _start_proxy(
+        self, run: str | None = None, log_file: str | Path | None = None
+    ) -> str:
         proxy = LMSProxy(
             target=self.mock_upstream.base_url,
             run=run,
             log_dir=self.log_dir,
+            log_file=log_file,
         )
         app = proxy.create_app()
         runner = web.AppRunner(app, access_log=None)
@@ -450,6 +453,26 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
             json.loads(def_logs[0].read_text(encoding="utf-8").strip()),
             def_json,
         )
+
+    async def test_explicit_log_file_path(self) -> None:
+        custom_log = self.log_dir / "lms-proxy.log"
+        proxy_url = await self._start_proxy(log_file=custom_log)
+
+        async with aiohttp.ClientSession() as client:
+            async with client.post(
+                f"{proxy_url}/v1/chat/completions",
+                json={
+                    "model": "qwen/qwen3-coder:30b",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                resp_json = await resp.json()
+
+        self.assertTrue(custom_log.exists())
+        lines = custom_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0]), resp_json)
 
 
 if __name__ == "__main__":

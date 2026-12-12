@@ -389,9 +389,11 @@ class SessionLogger:
         log_dir: str | Path = DEFAULT_LOG_DIR,
         fixed_run: str | None = None,
         session_timestamp: str | None = None,
+        log_file: str | Path | None = None,
     ) -> None:
         self.log_dir = Path(log_dir)
         self.fixed_run = fixed_run
+        self.log_file: Path | None = Path(log_file) if log_file else None
         self.session_timestamp = session_timestamp or datetime.now().strftime(
             "%Y%m%d_%H%M%S"
         )
@@ -404,6 +406,8 @@ class SessionLogger:
     def resolve_log_path(self, run_name: str | None, model: str | None) -> Path:
         """Determine the ``.jsonl`` log file path for a turn based on run/model."""
         with self._lock:
+            if self.log_file is not None:
+                return self.log_file
             if run_name:
                 prefix = sanitize_filename_prefix(run_name)
             elif self.fixed_run:
@@ -443,9 +447,10 @@ class LMSProxy:
         target: str = DEFAULT_TARGET,
         run: str | None = None,
         log_dir: str | Path = DEFAULT_LOG_DIR,
+        log_file: str | Path | None = None,
     ) -> None:
         self.target = target.rstrip("/")
-        self.logger = SessionLogger(log_dir=log_dir, fixed_run=run)
+        self.logger = SessionLogger(log_dir=log_dir, fixed_run=run, log_file=log_file)
         self._client_session: aiohttp.ClientSession | None = None
 
     def create_app(self) -> web.Application:
@@ -671,6 +676,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_LOG_DIR,
         help=f"Directory for raw .jsonl session log files (default: {DEFAULT_LOG_DIR})",
     )
+    parser.add_argument(
+        "--log-file",
+        default=None,
+        help="Optional exact file path for session logs (overrides --log-dir/--run naming)",
+    )
     return parser.parse_args(argv)
 
 
@@ -679,10 +689,11 @@ async def run_server(
     target: str = DEFAULT_TARGET,
     run: str | None = None,
     log_dir: str | Path = DEFAULT_LOG_DIR,
+    log_file: str | Path | None = None,
     host: str = DEFAULT_HOST,
 ) -> None:
     """Start the proxy server and wait until cancelled/stopped."""
-    proxy = LMSProxy(target=target, run=run, log_dir=log_dir)
+    proxy = LMSProxy(target=target, run=run, log_dir=log_dir, log_file=log_file)
     app = proxy.create_app()
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
@@ -697,9 +708,14 @@ async def run_server(
         except NotImplementedError:
             pass
 
+    log_target_desc = (
+        f"log file: {Path(log_file).resolve()}"
+        if log_file
+        else f"logs: {Path(log_dir).resolve()}"
+    )
     print(
         f"[lms-proxy] Listening on http://{host}:{port} -> {target} "
-        f"(logs: {Path(log_dir).resolve()})",
+        f"({log_target_desc})",
         flush=True,
     )
 
@@ -719,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
                 target=args.target,
                 run=args.run,
                 log_dir=args.log_dir,
+                log_file=args.log_file,
             )
         )
     except KeyboardInterrupt:

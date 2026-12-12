@@ -10,10 +10,16 @@ fi
 PROXY_DIR="${0:A:h:h}"
 PORT="${LMS_PORT:-1234}"
 TARGET="${LMS_TARGET:-http://127.0.0.1:1234}"
-LOG_DIR="$PROXY_DIR/logs"
+LOG_FILE="${LMS_LOG_FILE:-${PROXY_DIR:h}/lms-proxy.log}"
 VENV_PY="$PROXY_DIR/.venv/bin/python"
 
-mkdir -p "$LOG_DIR"
+if [[ -f "$LOG_FILE" && -t 0 ]]; then
+  choice=""
+  read -r "choice?[lms-proxy] Log file '$LOG_FILE' already exists. [d]elete or [a]ppend? (a): "
+  if [[ "${choice:l}" == d* ]]; then
+    rm -f "$LOG_FILE"
+  fi
+fi
 
 # Bootstrap .venv on first run inside a fresh sub-repo clone
 if [[ ! -x "$VENV_PY" ]]; then
@@ -40,7 +46,7 @@ fi
 typeset -a proxy_args=(
   --port "$PORT"
   --target "$TARGET"
-  --log-dir "$LOG_DIR"
+  --log-file "$LOG_FILE"
 )
 [[ -n "${LMS_RUN:-}" ]] && proxy_args+=(--run "$LMS_RUN")
 

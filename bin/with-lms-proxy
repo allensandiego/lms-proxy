@@ -1,0 +1,52 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+if (( $# == 0 )); then
+  echo "Usage: ${0:t} <command> [args...]" >&2
+  exit 2
+fi
+
+# Resolve the lms-proxy root directory regardless of where it is mounted as a sub-repo
+PROXY_DIR="${0:A:h:h}"
+PORT="${LMS_PORT:-1234}"
+TARGET="${LMS_TARGET:-http://127.0.0.1:1234}"
+LOG_DIR="${LMS_LOG_DIR:-$PROXY_DIR/logs}"
+VENV_PY="$PROXY_DIR/.venv/bin/python"
+
+# Bootstrap .venv on first run inside a fresh sub-repo clone
+if [[ ! -x "$VENV_PY" ]]; then
+  echo "[lms-proxy] Setting up .venv..." >&2
+  python3 -m venv "$PROXY_DIR/.venv"
+  "$PROXY_DIR/.venv/bin/pip" install -q -r "$PROXY_DIR/requirements.txt"
+fi
+
+# Kill any existing process listening on PORT, then start a fresh lms-proxy
+typeset -a existing_pids
+existing_pids=(${(f)"$(lsof -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null || true)"})
+if (( ${#existing_pids[@]} > 0 )); then
+  kill "${existing_pids[@]}" 2>/dev/null || true
+  for _ in {1..30}; do
+    lsof -iTCP:"$PORT" -sTCP:LISTEN -t >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  if lsof -iTCP:"$PORT" -sTCP:LISTEN -t >/dev/null 2>&1; then
+    kill -9 "${existing_pids[@]}" 2>/dev/null || true
+    sleep 0.1
+  fi
+fi
+
+typeset -a proxy_args=(
+  --port "$PORT"
+  --target "$TARGET"
+  --log-dir "$LOG_DIR"
+)
+[[ -n "${LMS_RUN:-}" ]] && proxy_args+=(--run "$LMS_RUN")
+
+"$VENV_PY" "$PROXY_DIR/lms_proxy.py" "${proxy_args[@]}" >/dev/null 2>&1 &
+
+for _ in {1..30}; do
+  lsof -iTCP:"$PORT" -sTCP:LISTEN -t >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+exec "$@"

@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# lms-proxy
+logs/
+.venv/
+__pycache__/

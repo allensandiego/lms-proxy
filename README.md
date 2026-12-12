@@ -19,7 +19,7 @@ A lightweight, zero-overhead asynchronous HTTP pass-through proxy for **LM Studi
 ```text
 ┌───────────────────┐       HTTP / SSE        ┌───────────────────┐       HTTP / SSE        ┌───────────────────┐
 │  Any OpenAI-API   │ ──────────────────────► │     lms-proxy     │ ──────────────────────► │    LM Studio /    │
-│      Client       │ ◄────────────────────── │  (127.0.0.1:8085) │ ◄────────────────────── │   llama-server    │
+│      Client       │ ◄────────────────────── │  (127.0.0.1:1234) │ ◄────────────────────── │   llama-server    │
 └───────────────────┘   Unbuffered Stream     └─────────┬─────────┘     Exact Upstream      └───────────────────┘
                                                         │                  Response
                                                         ▼
@@ -36,7 +36,7 @@ A lightweight, zero-overhead asynchronous HTTP pass-through proxy for **LM Studi
 Requires **Python 3.11+**.
 
 ```bash
-git clone https://github.com<your-username>/lms-proxy.git
+git clone https://github.com/allensandiego/lms-proxy.git
 cd lms-proxy
 
 python -m venv .venv
@@ -53,15 +53,15 @@ pip install -r requirements.txt
 ## Quickstart
 
 ### 1. Start Your Inference Server
-Start **LM Studio**'s local server (default `http://127.0.0.1:1234`) or **`llama-server`** with your model loaded.
+Start **LM Studio**'s server (`http://<lms-ip>:1234`) or **`llama-server`** with your model loaded.
 
 ### 2. Start `lms-proxy`
 ```bash
 python lms_proxy.py
 ```
 
-### 3. Point Any Client to `http://127.0.0`
-Change your client's OpenAI-compatible base URL from port `1234` to `8085`. Whatever `model` and inference parameters your client sends are forwarded untouched, printed to the terminal, and saved to `logs/<model>_<timestamp>.jsonl`.
+### 3. Point Any Client to `http://127.0.0.1:1234`
+Whatever `model` and inference parameters your client sends are forwarded untouched to `http://<lms-ip>:1234`, printed to the terminal, and saved to `logs/<model>_<timestamp>.jsonl`.
 
 > **Optional Session Tagging:** Pass `--run my-session` or embed `/run/my-session/v1` in your client's base URL to use a custom log prefix instead of the payload's `model` name.
 
@@ -71,8 +71,8 @@ Change your client's OpenAI-compatible base URL from port `1234` to `8085`. What
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--port` | `8085` | Local port `lms-proxy` listens on |
-| `--target` | `http://127.0.0.1:1234` | Upstream LM Studio or `llama-server` URL |
+| `--port` | `1234` | Local port `lms-proxy` listens on |
+| `--target` | `http://<lms-ip>:1234` | Upstream LM Studio or `llama-server` URL |
 | `--run` | *(auto: model name)* | Optional custom prefix for output log files |
 | `--log-dir` | `./logs` | Directory where raw `.jsonl` session logs are saved |
 
@@ -83,6 +83,36 @@ Change your client's OpenAI-compatible base URL from port `1234` to `8085`. What
 ```bash
 python test_proxy.py
 ```
+
+---
+
+## Using as a Sub-Repo (Any Agent CLI)
+
+You can mount `lms-proxy` inside any project as a git submodule so it auto-starts for that repository with any OpenAI-compatible agent (`opencode`, `pi`, Copilot CLI, Aider, etc.):
+
+```bash
+git submodule add https://github.com/allensandiego/lms-proxy.git tools/lms-proxy
+```
+
+1. **Point your agent's OpenAI-compatible base URL** to `http://127.0.0.1:1234/v1` (or `http://127.0.0.1:1234/run/<tag>/v1` to isolate logs per repo/agent).
+2. **Launch any CLI through the generic wrapper** [bin/with-lms-proxy](bin/with-lms-proxy) (auto-creates `.venv` on first run and restarts `lms_proxy.py` on `:1234` cleanly):
+   ```bash
+   LMS_TARGET=http://<lms-ip>:1234 ./tools/lms-proxy/bin/with-lms-proxy opencode
+   LMS_TARGET=http://<lms-ip>:1234 ./tools/lms-proxy/bin/with-lms-proxy pi
+   ```
+   *(Optional)* Set `LMS_RUN=<tag>` if the agent doesn't support `/run/<tag>/v1` in its base URL.
+
+3. **Auto-trigger on `opencode` in that repo (`direnv`):** Copy the ready-made shim [examples/bin/opencode](examples/bin/opencode) into your parent repo:
+   ```bash
+   mkdir -p bin
+   cp tools/lms-proxy/examples/bin/opencode bin/opencode
+   chmod +x bin/opencode
+   ```
+   Then add to your parent repo's `.envrc` and run `direnv allow`:
+   ```bash
+   PATH_add bin
+   export LMS_TARGET="http://<lms-ip>:1234"
+   ```
 
 ---
 

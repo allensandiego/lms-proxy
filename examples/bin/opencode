@@ -1,0 +1,9 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+# Strip this shim's dir from PATH so with-lms-proxy finds the real opencode binary
+typeset -U path
+path=(${path:#${0:A:h}})
+
+REPO_ROOT="${0:A:h:h}"
+exec "$REPO_ROOT/tools/lms-proxy/bin/with-lms-proxy" opencode "$@"

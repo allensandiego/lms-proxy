@@ -6,4 +6,11 @@ typeset -U path
 path=(${path:#${0:A:h}})
 
 REPO_ROOT="${0:A:h:h}"
-exec "$REPO_ROOT/tools/lms-proxy/bin/with-lms-proxy" opencode "$@"
+WRAPPER="$REPO_ROOT/lms-proxy/bin/with-lms-proxy"
+
+if [[ ! -x "$WRAPPER" ]]; then
+  echo "[opencode-shim] Could not find $WRAPPER" >&2
+  exit 1
+fi
+
+exec "$WRAPPER" opencode "$@"

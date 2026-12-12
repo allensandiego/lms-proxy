@@ -91,21 +91,21 @@ python test_proxy.py
 You can mount `lms-proxy` inside any project as a git submodule so it auto-starts for that repository with any OpenAI-compatible agent (`opencode`, `pi`, Copilot CLI, Aider, etc.):
 
 ```bash
-git submodule add https://github.com/allensandiego/lms-proxy.git tools/lms-proxy
+git submodule add https://github.com/allensandiego/lms-proxy.git lms-proxy
 ```
 
 1. **Point your agent's OpenAI-compatible base URL** to `http://127.0.0.1:1234/v1` (or `http://127.0.0.1:1234/run/<tag>/v1` to isolate logs per repo/agent).
 2. **Launch any CLI through the generic wrapper** [bin/with-lms-proxy](bin/with-lms-proxy) (auto-creates `.venv` on first run and restarts `lms_proxy.py` on `:1234` cleanly):
    ```bash
-   LMS_TARGET=http://<lms-ip>:1234 ./tools/lms-proxy/bin/with-lms-proxy opencode
-   LMS_TARGET=http://<lms-ip>:1234 ./tools/lms-proxy/bin/with-lms-proxy pi
+   LMS_TARGET=http://<lms-ip>:1234 ./lms-proxy/bin/with-lms-proxy opencode
+   LMS_TARGET=http://<lms-ip>:1234 ./lms-proxy/bin/with-lms-proxy pi
    ```
    *(Optional)* Set `LMS_RUN=<tag>` if the agent doesn't support `/run/<tag>/v1` in its base URL.
 
 3. **Auto-trigger on `opencode` in that repo (`direnv`):** Copy the ready-made shim [examples/bin/opencode](examples/bin/opencode) into your parent repo:
    ```bash
    mkdir -p bin
-   cp tools/lms-proxy/examples/bin/opencode bin/opencode
+   cp lms-proxy/examples/bin/opencode bin/opencode
    chmod +x bin/opencode
    ```
    Then add to your parent repo's `.envrc` and run `direnv allow`:

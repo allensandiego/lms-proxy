@@ -20,6 +20,7 @@ import re
 import signal
 import sys
 import threading
+import time
 from typing import Any
 from urllib.parse import unquote
 
@@ -126,6 +127,8 @@ class SSEAssembler:
     event_data_lines: list[str] = field(default_factory=list)
     parsed_chunks: list[tuple[str, Any]] = field(default_factory=list)
     raw_non_json_events: list[str] = field(default_factory=list)
+    first_chunk_perf: float | None = None
+    first_token_perf: float | None = None
 
     def feed(self, chunk: bytes) -> None:
         """Feed raw bytes from an upstream SSE chunk without buffering forwarding."""
@@ -170,9 +173,36 @@ class SSEAssembler:
 
         try:
             parsed = json.loads(payload_str)
+            now = time.perf_counter()
+            if self.first_chunk_perf is None:
+                self.first_chunk_perf = now
+            if self.first_token_perf is None and self._has_output_token(parsed):
+                self.first_token_perf = now
             self.parsed_chunks.append((payload_str, parsed))
         except json.JSONDecodeError:
             self.raw_non_json_events.append(payload_str)
+
+    @staticmethod
+    def _has_output_token(obj: Any) -> bool:
+        """Return True if a parsed SSE event carries a generated token or tool delta."""
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("type") == "response.output_text.delta" and obj.get("delta"):
+            return True
+        for choice in obj.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta") or {}
+            if not isinstance(delta, dict):
+                continue
+            if (
+                delta.get("content")
+                or delta.get("reasoning_content")
+                or delta.get("reasoning")
+                or delta.get("tool_calls")
+            ):
+                return True
+        return False
 
     def build_summary(self) -> tuple[str, str, dict[str, Any]]:
         """Return ``(assembled_content, raw_final_chunk, log_record)``."""
@@ -381,6 +411,111 @@ class SSEAssembler:
         return assembled_content, record
 
 
+def build_proxy_timings(
+    t_start: float,
+    t_first_token: float | None,
+    t_end: float,
+    usage: Any = None,
+) -> dict[str, Any]:
+    """Compute wall-clock TTFT, prompt processing speed, and token generation speed."""
+    total_s = max(t_end - t_start, 0.0)
+    if t_first_token is not None:
+        ttft_s = max(t_first_token - t_start, 0.0)
+        gen_s = max(t_end - t_first_token, 0.0)
+    else:
+        ttft_s = total_s
+        gen_s = total_s
+
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    if isinstance(usage, dict):
+        raw_prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
+        raw_completion = usage.get("completion_tokens", usage.get("output_tokens"))
+        if isinstance(raw_prompt, int):
+            prompt_tokens = raw_prompt
+        if isinstance(raw_completion, int):
+            completion_tokens = raw_completion
+
+    prompt_tps = (
+        round(prompt_tokens / ttft_s, 2)
+        if prompt_tokens is not None and ttft_s > 0
+        else None
+    )
+    gen_tps = (
+        round(completion_tokens / gen_s, 2)
+        if completion_tokens is not None and gen_s > 0
+        else None
+    )
+
+    return {
+        "time_to_first_token_s": round(ttft_s, 4),
+        "generation_time_s": round(gen_s, 4),
+        "total_time_s": round(total_s, 4),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "prompt_tokens_per_second": prompt_tps,
+        "tokens_per_second": gen_tps,
+    }
+
+
+def extract_engine_metrics(payload: Any) -> dict[str, Any] | None:
+    """Extract exact TKS, PP, and TTFT from llama-server ``timings`` when present."""
+    if not isinstance(payload, dict):
+        return None
+    timings = payload.get("timings")
+    if not isinstance(timings, dict):
+        return None
+
+    tks = timings.get("predicted_per_second")
+    pp = timings.get("prompt_per_second")
+    ttft_ms = timings.get("prompt_ms")
+    if tks is None and pp is None and ttft_ms is None:
+        return None
+
+    return {
+        "tks": round(float(tks), 2) if isinstance(tks, (int, float)) else None,
+        "pp": round(float(pp), 2) if isinstance(pp, (int, float)) else None,
+        "ttft_ms": round(float(ttft_ms), 2)
+        if isinstance(ttft_ms, (int, float))
+        else None,
+    }
+
+
+def format_engine_metrics(metrics: dict[str, Any]) -> str:
+    """Format exact engine TKS, PP, and TTFT for console output."""
+    parts: list[str] = []
+    if metrics.get("tks") is not None:
+        parts.append(f"TKS={metrics['tks']:.2f} tok/s")
+    if metrics.get("pp") is not None:
+        parts.append(f"PP={metrics['pp']:.2f} tok/s")
+    if metrics.get("ttft_ms") is not None:
+        parts.append(f"TTFT={metrics['ttft_ms']:.2f}ms")
+    return " | ".join(parts)
+
+
+def format_proxy_timings(timings: dict[str, Any]) -> str:
+    """Format proxy_timings as a concise single-line summary for console output."""
+    parts = [f"TTFT={timings['time_to_first_token_s']:.3f}s"]
+    if timings.get("prompt_tokens") is not None:
+        p_rate = (
+            f" ({timings['prompt_tokens_per_second']:.1f} tok/s)"
+            if timings.get("prompt_tokens_per_second") is not None
+            else ""
+        )
+        parts.append(f"Prompt={timings['prompt_tokens']} tok{p_rate}")
+    if timings.get("completion_tokens") is not None:
+        g_rate = (
+            f" ({timings['tokens_per_second']:.1f} tok/s)"
+            if timings.get("tokens_per_second") is not None
+            else ""
+        )
+        parts.append(
+            f"Gen={timings['completion_tokens']} tok in {timings['generation_time_s']:.3f}s{g_rate}"
+        )
+    parts.append(f"Total={timings['total_time_s']:.3f}s")
+    return " | ".join(parts)
+
+
 class SessionLogger:
     """Manages isolated per-session ``.jsonl`` log files with immediate flush + fsync."""
 
@@ -501,6 +636,7 @@ class LMSProxy:
         ]
         request_data = forward_body if forward_body else None
 
+        t_start = time.perf_counter()
         try:
             upstream_resp = await self._client_session.request(
                 method=request.method,
@@ -535,6 +671,7 @@ class LMSProxy:
                     upstream_path=upstream_path,
                     run_name=run_name,
                     model_name=model_name,
+                    t_start=t_start,
                 )
 
             return await self._handle_buffered_response(
@@ -544,6 +681,7 @@ class LMSProxy:
                 upstream_path=upstream_path,
                 run_name=run_name,
                 model_name=model_name,
+                t_start=t_start,
             )
 
     async def _handle_sse_response(
@@ -554,6 +692,7 @@ class LMSProxy:
         upstream_path: str,
         run_name: str | None,
         model_name: str | None,
+        t_start: float,
     ) -> web.StreamResponse:
         client_resp = web.StreamResponse(
             status=upstream_resp.status,
@@ -582,14 +721,29 @@ class LMSProxy:
                     pass
         finally:
             assembler.finish()
+            t_end = time.perf_counter()
             if assembler.parsed_chunks or assembler.raw_non_json_events:
                 assembled_content, final_raw, log_record = assembler.build_summary()
+                t_first = assembler.first_token_perf or assembler.first_chunk_perf
+                proxy_timings = build_proxy_timings(
+                    t_start=t_start,
+                    t_first_token=t_first,
+                    t_end=t_end,
+                    usage=log_record.get("usage") if isinstance(log_record, dict) else None,
+                )
+                if isinstance(log_record, dict):
+                    log_record["proxy_timings"] = proxy_timings
+                engine_metrics = extract_engine_metrics(log_record)
+                if isinstance(log_record, dict) and engine_metrics is not None:
+                    log_record["engine_metrics"] = engine_metrics
                 self._print_sse_turn(
                     method=request.method,
                     path=upstream_path,
                     status=upstream_resp.status,
                     assembled_content=assembled_content,
                     final_raw=final_raw,
+                    proxy_timings=proxy_timings,
+                    engine_metrics=engine_metrics,
                 )
                 self.logger.append_json_line(run_name, model_name, log_record)
 
@@ -603,23 +757,40 @@ class LMSProxy:
         upstream_path: str,
         run_name: str | None,
         model_name: str | None,
+        t_start: float,
     ) -> web.Response:
         raw_resp_body = await upstream_resp.read()
+        t_end = time.perf_counter()
         resp_text = raw_resp_body.decode("utf-8", errors="replace")
+
+        proxy_timings: dict[str, Any] | None = None
+        engine_metrics: dict[str, Any] | None = None
+        if raw_resp_body:
+            try:
+                log_payload: Any = json.loads(resp_text)
+            except json.JSONDecodeError:
+                log_payload = {"raw": resp_text, "status": upstream_resp.status}
+            if isinstance(log_payload, dict) and "usage" in log_payload:
+                proxy_timings = build_proxy_timings(
+                    t_start=t_start,
+                    t_first_token=None,
+                    t_end=t_end,
+                    usage=log_payload.get("usage"),
+                )
+                log_payload["proxy_timings"] = proxy_timings
+            engine_metrics = extract_engine_metrics(log_payload)
+            if isinstance(log_payload, dict) and engine_metrics is not None:
+                log_payload["engine_metrics"] = engine_metrics
+            self.logger.append_json_line(run_name, model_name, log_payload)
 
         self._print_json_turn(
             method=method,
             path=upstream_path,
             status=upstream_resp.status,
             raw_body_text=resp_text,
+            proxy_timings=proxy_timings,
+            engine_metrics=engine_metrics,
         )
-
-        if raw_resp_body:
-            try:
-                log_payload: Any = json.loads(resp_text)
-            except json.JSONDecodeError:
-                log_payload = {"raw": resp_text, "status": upstream_resp.status}
-            self.logger.append_json_line(run_name, model_name, log_payload)
 
         return web.Response(
             body=raw_resp_body,
@@ -630,9 +801,18 @@ class LMSProxy:
 
     @staticmethod
     def _print_json_turn(
-        method: str, path: str, status: int, raw_body_text: str
+        method: str,
+        path: str,
+        status: int,
+        raw_body_text: str,
+        proxy_timings: dict[str, Any] | None = None,
+        engine_metrics: dict[str, Any] | None = None,
     ) -> None:
         print(f"\n[lms-proxy] {method} {path} -> {status}", flush=True)
+        if engine_metrics is not None:
+            print(f"[lms-proxy] Engine: {format_engine_metrics(engine_metrics)}", flush=True)
+        if proxy_timings is not None:
+            print(f"[lms-proxy] Metrics: {format_proxy_timings(proxy_timings)}", flush=True)
         print(raw_body_text, flush=True)
 
     @staticmethod
@@ -642,8 +822,14 @@ class LMSProxy:
         status: int,
         assembled_content: str,
         final_raw: str,
+        proxy_timings: dict[str, Any] | None = None,
+        engine_metrics: dict[str, Any] | None = None,
     ) -> None:
         print(f"\n[lms-proxy] {method} {path} -> {status} (SSE)", flush=True)
+        if engine_metrics is not None:
+            print(f"[lms-proxy] Engine: {format_engine_metrics(engine_metrics)}", flush=True)
+        if proxy_timings is not None:
+            print(f"[lms-proxy] Metrics: {format_proxy_timings(proxy_timings)}", flush=True)
         print("--- Assembled Response ---", flush=True)
         print(assembled_content, flush=True)
         print("--- Final Chunk ---", flush=True)

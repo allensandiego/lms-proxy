@@ -119,7 +119,13 @@ class MockLMStudioServer:
                     "total_tokens": 18,
                 },
                 "stats": {"tokens_per_second": 84.5, "time_to_first_token": 0.12},
-                "timings": {"predicted_ms": 71.0, "predicted_n": 6},
+                "timings": {
+                    "predicted_ms": 71.0,
+                    "predicted_n": 6,
+                    "predicted_per_second": 84.5,
+                    "prompt_ms": 42.5,
+                    "prompt_per_second": 282.35,
+                },
             }
             return web.json_response(payload)
 
@@ -309,9 +315,26 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(log_files), 1)
         lines = log_files[0].read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 3)
-        self.assertEqual(json.loads(lines[0]), chat_resp_json)
+        entry0 = json.loads(lines[0])
+        self.assertIn("proxy_timings", entry0)
+        self.assertGreaterEqual(entry0["proxy_timings"]["time_to_first_token_s"], 0)
+        self.assertGreater(entry0["proxy_timings"]["tokens_per_second"], 0)
+        self.assertGreater(entry0["proxy_timings"]["prompt_tokens_per_second"], 0)
+        self.assertEqual(
+            entry0["engine_metrics"],
+            {"tks": 84.5, "pp": 282.35, "ttft_ms": 42.5},
+        )
+        entry0_without_timings = {
+            k: v for k, v in entry0.items() if k not in ("proxy_timings", "engine_metrics")
+        }
+        self.assertEqual(entry0_without_timings, chat_resp_json)
         self.assertEqual(json.loads(lines[1]), models_resp_json)
-        self.assertEqual(json.loads(lines[2]), responses_resp_json)
+        entry2 = json.loads(lines[2])
+        self.assertIn("proxy_timings", entry2)
+        self.assertEqual(
+            {k: v for k, v in entry2.items() if k != "proxy_timings"},
+            responses_resp_json,
+        )
 
     async def test_streaming_sse_injection_unbuffered_console_and_jsonl(self) -> None:
         proxy_url = await self._start_proxy()
@@ -389,6 +412,7 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"usage":', console_output)
         self.assertIn('"stats":', console_output)
         self.assertIn('"timings":', console_output)
+        self.assertIn("[lms-proxy] Metrics: TTFT=", console_output)
 
         # Verify JSONL log has 3 single-line records under sanitized model name
         log_files = list(self.log_dir.glob("org_stream-model_v1_*.jsonl"))
@@ -401,6 +425,10 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry0["stats"]["tokens_per_second"], 95.2)
         self.assertEqual(entry0["timings"]["predicted_n"], 3)
         self.assertEqual(entry0["final_chunk"]["usage"]["total_tokens"], 13)
+        self.assertIn("proxy_timings", entry0)
+        self.assertGreaterEqual(entry0["proxy_timings"]["time_to_first_token_s"], 0)
+        self.assertGreater(entry0["proxy_timings"]["prompt_tokens_per_second"], 0)
+        self.assertGreater(entry0["proxy_timings"]["tokens_per_second"], 0)
 
     async def test_dynamic_run_url_prefix_and_cli_run_flag(self) -> None:
         proxy_url = await self._start_proxy(run="default/run:tag")
@@ -445,12 +473,14 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
         def_logs = list(self.log_dir.glob("default_run_tag_*.jsonl"))
         self.assertEqual(len(dyn_logs), 1)
         self.assertEqual(len(def_logs), 1)
+        dyn_entry = json.loads(dyn_logs[0].read_text(encoding="utf-8").strip())
+        def_entry = json.loads(def_logs[0].read_text(encoding="utf-8").strip())
         self.assertEqual(
-            json.loads(dyn_logs[0].read_text(encoding="utf-8").strip()),
+            {k: v for k, v in dyn_entry.items() if k not in ("proxy_timings", "engine_metrics")},
             dyn_json,
         )
         self.assertEqual(
-            json.loads(def_logs[0].read_text(encoding="utf-8").strip()),
+            {k: v for k, v in def_entry.items() if k not in ("proxy_timings", "engine_metrics")},
             def_json,
         )
 
@@ -472,7 +502,12 @@ class LMSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(custom_log.exists())
         lines = custom_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 1)
-        self.assertEqual(json.loads(lines[0]), resp_json)
+        entry = json.loads(lines[0])
+        self.assertIn("proxy_timings", entry)
+        self.assertEqual(
+            {k: v for k, v in entry.items() if k not in ("proxy_timings", "engine_metrics")},
+            resp_json,
+        )
 
 
 if __name__ == "__main__":
